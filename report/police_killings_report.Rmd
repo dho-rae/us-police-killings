@@ -1,0 +1,570 @@
+---
+pagetitle: "Police Killings in the United States, 2013–2023"
+output:
+  html_document:
+    theme: null
+    highlight: null
+    mathjax: null
+    includes:
+      in_header: header.html
+---
+
+```{r setup, include = FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE,
+                      fig.width = 8, fig.height = 4.5, dpi = 200, dev = "png", dev.args = list(type = "cairo"))
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(forcats)
+library(scales)
+library(plotly)
+
+# Paths are relative to the project root, so the report knits on any machine.
+find_root <- function() {
+  d <- normalizePath(getwd())
+  while (!file.exists(file.path(d, "README.md")) && dirname(d) != d) d <- dirname(d)
+  d
+}
+root <- find_root()
+
+# One palette for every chart: a single accent for the group under discussion, grey for the rest.
+accent <- "#B5302F"
+dark   <- "#5C1615"
+muted  <- "#9AA0A6"
+ink    <- "#1D2027"
+soft   <- "#555B66"
+grid_c <- "#ECEDEF"
+
+# Static charts (the unit chart and the appendix) use the same type as the page.
+theme_report <- theme_minimal(base_size = 12, base_family = "Inter") +
+  theme(plot.title = element_text(face = "bold", colour = ink),
+        plot.title.position = "plot",
+        plot.caption.position = "plot",
+        plot.subtitle = element_text(colour = soft),
+        plot.caption = element_text(colour = "#7A808A", hjust = 0),
+        panel.grid.minor = element_blank(),
+        panel.grid.major.y = element_blank(),
+        axis.title = element_text(colour = soft),
+        legend.position = "none")
+theme_set(theme_report)
+source_note <- "Source: Mapping Police Violence; US Census Bureau (2020)."
+
+# Interactive charts share one finish: no toolbar, no zooming, the page's type, a quiet hover label.
+finish <- function(p) {
+  p |>
+    config(displayModeBar = FALSE, responsive = TRUE) |>
+    layout(font = list(family = "Inter, Helvetica, Arial, sans-serif", color = ink, size = 13),
+           paper_bgcolor = "rgba(0,0,0,0)", plot_bgcolor = "rgba(0,0,0,0)",
+           margin = list(l = 8, r = 8, t = 8, b = 36), showlegend = FALSE,
+           hoverlabel = list(bgcolor = "white", bordercolor = "#D5D8DC",
+                             font = list(family = "Inter, Helvetica, Arial, sans-serif", color = ink, size = 13)),
+           xaxis = list(fixedrange = TRUE), yaxis = list(fixedrange = TRUE))
+}
+```
+
+```{r data}
+raw <- readr::read_csv(file.path(root, "data", "police_killings.csv"),
+                       show_col_types = FALSE, col_types = readr::cols(.default = "c"))
+
+killings <- raw |>
+  rename(name = `Victim's Name`, age = `Victim's Age`, gender = `Victim's Gender`,
+         race = `Victim's Race`, charges = `Criminal Charges`, armed = `Armed Status`) |>
+  mutate(across(where(is.character), trimws),
+         age = suppressWarnings(as.numeric(age)),
+         Year = as.integer(Year)) |>
+  # 2024 is a partial year; rows with no valid state cannot be placed.
+  filter(Year >= 2013, Year <= 2023, State %in% c(state.name, "District of Columbia"))
+
+population <- readr::read_csv(file.path(root, "data", "us_population_by_race_2020.csv"),
+                              show_col_types = FALSE, col_types = readr::cols(.default = "c")) |>
+  select(State, ends_with("Population"), -starts_with("%")) |>
+  mutate(across(-State, ~ as.numeric(gsub(",", "", .x))))
+
+years <- n_distinct(killings$Year)
+n_total <- nrow(killings)
+n_charged <- sum(grepl("^Charged", killings$charges))
+n_convicted <- sum(grepl("Convicted", killings$charges))
+pct_unarmed <- mean(killings$armed == "Unarmed")
+
+groups <- c("White", "Black", "Hispanic", "Asian", "Native American", "Pacific Islander")
+
+pop_by_race <- population |>
+  summarise(across(ends_with("Population"), sum)) |>
+  pivot_longer(everything(), names_to = "race", values_to = "population") |>
+  mutate(race = sub(" Population$", "", race)) |>
+  filter(race %in% groups)
+
+rates <- killings |>
+  filter(race %in% groups) |>
+  count(race, name = "deaths") |>
+  left_join(pop_by_race, by = "race") |>
+  rowwise() |>
+  mutate(ci = list(poisson.test(deaths)$conf.int),
+         rate = deaths / population / years * 1e6,
+         low = ci[1] / population / years * 1e6,
+         high = ci[2] / population / years * 1e6) |>
+  ungroup() |>
+  select(-ci)
+
+white_rate <- rates$rate[rates$race == "White"]
+rates <- mutate(rates, ratio = rate / white_rate, highlight = ratio > 2)
+black_ratio <- rates$ratio[rates$race == "Black"]
+
+# Annual US population estimates (US Census Bureau), so the yearly trend is a rate rather than a raw count.
+pop_by_year <- readr::read_csv(file.path(root, "data", "us_population_by_year.csv"), show_col_types = FALSE)
+
+by_year <- count(killings, Year) |>
+  left_join(select(pop_by_year, Year, Population), by = "Year") |>
+  mutate(rate = n / Population * 1e6)
+first_yr <- by_year[by_year$Year == min(by_year$Year), ]
+last_yr <- by_year[by_year$Year == max(by_year$Year), ]
+count_growth <- last_yr$n / first_yr$n - 1
+pop_growth <- last_yr$Population / first_yr$Population - 1
+rate_growth <- last_yr$rate / first_yr$rate - 1
+```
+
+<div id="content">
+
+# Police killings in the United States, 2013–2023
+
+<p class="dek">Who is killed by US police, at what rate once population is taken into account, and how rarely it leads to charges.</p>
+
+<p class="byline">Raeesa Dhoda · June 2024 · Data: Mapping Police Violence and the US Census Bureau</p>
+
+<div class="stats">
+<div class="stat"><b>`r comma(n_total)`</b><span>people killed by police, `r min(killings$Year)`–`r max(killings$Year)`</span></div>
+<div class="stat hot"><b>`r sprintf("%.1f×", black_ratio)`</b><span>the rate for Black Americans compared with White Americans</span></div>
+<div class="stat hot"><b>`r percent(n_charged / n_total, 0.1)`</b><span>of killings led to an officer being charged</span></div>
+<div class="stat hot"><b>`r percent(n_convicted / n_total, 0.01)`</b><span>ended in a conviction</span></div>
+</div>
+
+<nav class="sections" aria-label="Sections">
+<a href="#trend">Each year</a><a href="#race">Rates by race</a><a href="#charges">Charges</a><a href="#unarmed">Unarmed</a><a href="#states">States</a><a href="#age">Age</a><a href="#limitations">Limitations</a><a href="#appendix">Appendix</a>
+</nav>
+
+Between 2013 and 2023, police in the United States killed a little over a thousand people every year. Once population size is taken into account, **Black, Native American and Pacific Islander people were killed at roughly 2.6 to 2.7 times the rate of White people.** `r percent(pct_unarmed, 0.1)` of the people killed were unarmed, and fewer than 1 in 50 killings led to criminal charges against an officer.
+
+<p class="callout">These figures describe <b>disparities</b>: they show who is killed and how often, not why. The limitations section sets out what the data can convey, and where it falls short.</p>
+
+<p class="appendix-note">Hover over or tap any chart for exact figures.</p>
+
+## Allowing for population growth, the rate of police killings still rose `r percent(rate_growth, 1)` in a decade {#trend}
+
+<p class="chart-dek">People killed by police per million US residents, each year `r min(by_year$Year)`–`r max(by_year$Year)`</p>
+
+```{r trend}
+by_year <- mutate(by_year, colour = ifelse(rate == max(rate), accent, muted))
+
+plot_ly(by_year, x = ~Year, y = ~rate, type = "bar", height = 320,
+        marker = list(color = by_year$colour),
+        text = ~sprintf("%.2f", rate), textposition = "outside", cliponaxis = FALSE,
+        textfont = list(size = 12, color = ink),
+        hovertext = ~sprintf("<b>%d</b><br>%.2f killings per million residents<br>%s people killed<br>US population %s",
+                             Year, rate, comma(n), comma(Population)),
+        hoverinfo = "text") |>
+  finish() |>
+  layout(bargap = 0.3,
+         xaxis = list(title = "", tickvals = by_year$Year, ticktext = by_year$Year, showgrid = FALSE, fixedrange = TRUE),
+         yaxis = list(visible = FALSE, range = c(0, max(by_year$rate) * 1.15), fixedrange = TRUE))
+```
+
+<p class="src">Source: Mapping Police Violence; US Census Bureau annual population estimates (Vintage 2019 for 2013–2019, Vintage 2024 for 2020–2023).</p>
+
+The number of people killed rose `r percent(count_growth, 1)`, from `r comma(first_yr$n)` in `r first_yr$Year` to `r comma(last_yr$n)` in `r last_yr$Year`, while the US population grew `r percent(pop_growth, 0.1)`. So population growth explains only part of the rise: per million residents, the rate went from `r sprintf("%.2f", first_yr$rate)` to `r sprintf("%.2f", last_yr$rate)`, `r if (last_yr$rate == max(by_year$rate)) "the highest in the data" else paste0("against a peak of ", sprintf("%.2f", max(by_year$rate)), " in ", by_year$Year[which.max(by_year$rate)])`.
+
+## Black, Native American and Pacific Islander people are killed at over twice the rate of White people {#race}
+
+White people are the largest group of victims, but they are also the largest share of the population. Dividing deaths by population gives a fair comparison.
+
+<p class="chart-dek">Killings per million people per year, `r min(killings$Year)`–`r max(killings$Year)`, with 95% confidence intervals. Label: rate and multiple of the White rate.</p>
+
+```{r rates}
+r2 <- rates |>
+  arrange(rate) |>
+  mutate(race = factor(race, levels = race),
+         colour = ifelse(highlight, accent, muted),
+         label = sprintf("%.1f  (%.1f×)", rate, ratio),
+         hover = sprintf("<b>%s</b><br>%.2f killings per million per year<br>95%% interval %.2f to %.2f<br>%s deaths<br>%.1f× the White rate",
+                         race, rate, low, high, comma(deaths), ratio))
+
+plot_ly(r2, height = 330) |>
+  add_segments(data = filter(r2, highlight), x = ~low, xend = ~high, y = ~race, yend = ~race,
+               line = list(color = accent, width = 6), opacity = 0.3, hoverinfo = "none") |>
+  add_segments(data = filter(r2, !highlight), x = ~low, xend = ~high, y = ~race, yend = ~race,
+               line = list(color = muted, width = 6), opacity = 0.4, hoverinfo = "none") |>
+  add_markers(data = r2, x = ~rate, y = ~race, marker = list(color = r2$colour, size = 13),
+              hovertext = ~hover, hoverinfo = "text") |>
+  add_text(data = r2, x = ~high + 0.3, y = ~race, text = ~label, textposition = "middle right",
+           textfont = list(size = 12.5, color = ink), hoverinfo = "none") |>
+  finish() |>
+  layout(xaxis = list(title = list(text = "Killings per million people per year", font = list(size = 12, color = soft)),
+                      range = c(0, 11.5), gridcolor = grid_c, zeroline = FALSE, fixedrange = TRUE),
+         yaxis = list(title = "", fixedrange = TRUE, ticksuffix = "  "))
+```
+
+<p class="src">`r source_note` Victims of unknown or multiple race (about 6%) are excluded.</p>
+
+<div class="scroll">
+
+```{r rates-table}
+rates |>
+  arrange(desc(rate)) |>
+  transmute(Group = race, Deaths = comma(deaths),
+            `Rate per million per year` = sprintf("%.2f", rate),
+            `95% interval` = sprintf("%.2f–%.2f", low, high),
+            `Relative to White` = sprintf("%.1f×", ratio)) |>
+  knitr::kable(align = "lrrrr")
+```
+
+</div>
+
+The intervals for Native American and Pacific Islander people are wider because the numbers are smaller, but even their lower bounds sit well above the rate for White people.
+
+## About 1 in `r round(n_total / n_convicted)` killings ended in a conviction {#charges}
+
+<p class="chart-dek">Everyone killed by police, `r min(killings$Year)`–`r max(killings$Year)`. Each square is 10 people.</p>
+
+<div class="key"><span><i style="background:#D5D8DC"></i>No officer charged (`r comma(n_total - n_charged)` people)</span><span><i style="background:#B5302F"></i>Officer charged, not convicted (`r comma(n_charged - n_convicted)`)</span><span><i style="background:#5C1615"></i>Officer convicted (`r comma(n_convicted)`)</span></div>
+
+```{r waffle-data}
+per_square <- 10
+cols <- 50
+sq_total <- round(n_total / per_square)
+sq_charged <- round(n_charged / per_square)
+sq_convicted <- round(n_convicted / per_square)
+cells <- tibble(i = seq_len(sq_total)) |>
+  mutate(x = (i - 1) %% cols, y = -((i - 1) %/% cols),
+         outcome = case_when(i > sq_total - sq_convicted ~ "convicted",
+                             i > sq_total - sq_charged ~ "charged",
+                             TRUE ~ "none"))
+```
+
+```{r waffle, fig.width = 8, fig.height = 8 * ceiling(sq_total / cols) / cols, fig.alt = "A grid of 1,237 squares, each standing for 10 people killed by police. Almost all are grey. In the last row, 16 red squares mark killings where an officer was charged but not convicted, and 7 dark squares mark convictions."}
+ggplot(cells, aes(x, y, fill = outcome)) +
+  geom_tile(width = 0.82, height = 0.82) +
+  scale_fill_manual(values = c(none = "#D5D8DC", charged = accent, convicted = dark)) +
+  coord_equal(expand = FALSE) +
+  theme_void() + theme(legend.position = "none")
+```
+
+<p class="src">`r source_note` Squares are rounded to the nearest 10 people. Charges and outcomes as recorded when the data was collected.</p>
+
+Of the `r comma(n_charged)` cases where an officer was charged, `r comma(n_convicted)` ended in a conviction, `r sum(grepl("Acquitted", killings$charges))` in an acquittal and `r sum(grepl("Mistrial", killings$charges))` in a mistrial; the rest were unresolved when the data was collected.
+
+## Black and Hispanic victims were more often unarmed {#unarmed}
+
+```{r unarmed-data}
+unarmed <- killings |>
+  filter(race %in% groups) |>
+  group_by(race) |>
+  summarise(n = n(), share = mean(armed == "Unarmed"), .groups = "drop") |>
+  arrange(share) |>
+  mutate(race = factor(race, levels = race),
+         colour = ifelse(share > pct_unarmed, accent, muted))
+```
+
+<p class="chart-dek">Share of victims who were unarmed, by race. Dashed line: all victims (`r percent(pct_unarmed, 0.1)`).</p>
+
+```{r unarmed}
+plot_ly(unarmed, x = ~share, y = ~race, type = "bar", orientation = "h", height = 300,
+        marker = list(color = unarmed$colour),
+        text = ~percent(share, 0.1), textposition = "inside", insidetextanchor = "end",
+        textfont = list(size = 12.5, color = "white"),
+        hovertext = ~sprintf("<b>%s</b><br>%s of %s victims were unarmed", race, percent(share, 0.1), comma(n)),
+        hoverinfo = "text") |>
+  finish() |>
+  layout(bargap = 0.35,
+         xaxis = list(range = c(0, 0.22), tickformat = ".0%", gridcolor = grid_c, zeroline = FALSE, fixedrange = TRUE, title = ""),
+         yaxis = list(title = "", fixedrange = TRUE, ticksuffix = "  "),
+         shapes = list(list(type = "line", x0 = pct_unarmed, x1 = pct_unarmed, y0 = -0.5, y1 = nrow(unarmed) - 0.5,
+                            line = list(dash = "dash", color = ink, width = 1.5))))
+```
+
+<p class="src">`r source_note` "Unarmed" as classified by Mapping Police Violence; the other categories are allegedly armed, vehicle and unclear.</p>
+
+```{r state-data}
+
+state_rates <- killings |>
+  count(State, name = "deaths") |>
+  left_join(select(population, State, population = `Total Population`), by = "State") |>
+  mutate(rate = deaths / population / years * 1e6,
+         abb = ifelse(State == "District of Columbia", "DC", state.abb[match(State, state.name)]))
+national <- sum(state_rates$deaths) / sum(state_rates$population) / years * 1e6
+top3 <- head(arrange(state_rates, desc(rate)), 3)
+
+# A tile grid map: one square per state, placed roughly where the state is, so small states stay visible.
+tile_grid <- tribble(
+  ~abb, ~col, ~row,
+  "AK", 1, 1, "ME", 11, 1,
+  "VT", 10, 2, "NH", 11, 2,
+  "WA", 1, 3, "ID", 2, 3, "MT", 3, 3, "ND", 4, 3, "MN", 5, 3, "IL", 6, 3, "WI", 7, 3, "MI", 8, 3, "NY", 9, 3, "RI", 10, 3, "MA", 11, 3,
+  "OR", 1, 4, "NV", 2, 4, "WY", 3, 4, "SD", 4, 4, "IA", 5, 4, "IN", 6, 4, "OH", 7, 4, "PA", 8, 4, "NJ", 9, 4, "CT", 10, 4,
+  "CA", 1, 5, "UT", 2, 5, "CO", 3, 5, "NE", 4, 5, "MO", 5, 5, "KY", 6, 5, "WV", 7, 5, "VA", 8, 5, "MD", 9, 5, "DE", 10, 5,
+  "AZ", 2, 6, "NM", 3, 6, "KS", 4, 6, "AR", 5, 6, "TN", 6, 6, "NC", 7, 6, "SC", 8, 6, "DC", 9, 6,
+  "OK", 4, 7, "LA", 5, 7, "MS", 6, 7, "AL", 7, 7, "GA", 8, 7,
+  "HI", 1, 8, "TX", 4, 8, "FL", 9, 8)
+
+map_df <- inner_join(state_rates, tile_grid, by = "abb") |>
+  mutate(light = rate > quantile(rate, 0.75),
+         hover = sprintf("<b>%s</b><br>%.1f killings per million residents per year<br>%s deaths, %d–%d<br>%s the national rate",
+                         State, rate, comma(deaths), min(killings$Year), max(killings$Year),
+                         ifelse(rate > national, sprintf("%.1f×", rate / national), sprintf("%.0f%% of", 100 * rate / national))))
+```
+
+## Per resident, the highest rates are in `r sprintf("%s, %s and %s", top3$State[1], top3$State[2], top3$State[3])`, not the largest states {#states}
+
+<p class="chart-dek">Killings per million residents per year, `r min(killings$Year)`–`r max(killings$Year)`. Darker red: higher rate. US average: `r sprintf("%.1f", national)`.</p>
+
+```{r states}
+p <- ggplot(map_df, aes(col, -row)) +
+  geom_tile(aes(fill = rate, text = hover), width = 0.93, height = 0.93) +
+  geom_text(data = filter(map_df, !light), aes(label = abb), colour = ink, size = 3.6, family = "Inter") +
+  geom_text(data = filter(map_df, light), aes(label = abb), colour = "white", size = 3.6, family = "Inter") +
+  scale_fill_gradient(low = "#F4E6E5", high = accent) +
+  coord_fixed() +
+  theme_void() + theme(legend.position = "none")
+
+pl <- ggplotly(p, tooltip = "text", height = 420)
+for (i in seq_along(pl$x$data)) if (identical(pl$x$data[[i]]$mode, "text")) pl$x$data[[i]]$hoverinfo <- "none"
+pl |>
+  finish() |>
+  layout(xaxis = list(visible = FALSE, fixedrange = TRUE), yaxis = list(visible = FALSE, fixedrange = TRUE, scaleanchor = "x"),
+         margin = list(l = 0, r = 0, t = 0, b = 0))
+```
+
+<p class="src">`r source_note` Population from the 2020 Census, used for every year.</p>
+
+Raw counts make large states such as California and Texas look worst. Per resident, the highest rates are in `r sprintf("%s (%.1f), %s (%.1f) and %s (%.1f)", top3$State[1], top3$rate[1], top3$State[2], top3$rate[2], top3$State[3], top3$rate[3])` per million a year against a national rate of `r sprintf("%.1f", national)`.
+
+<details>
+<summary>All states ranked</summary>
+<div class="scroll">
+
+```{r states-table}
+state_rates |>
+  arrange(desc(rate)) |>
+  transmute(Rank = row_number(), State, Deaths = comma(deaths),
+            `Per million per year` = sprintf("%.1f", rate),
+            `vs national` = sprintf("%.1f×", rate / national)) |>
+  knitr::kable(align = "rlrrr")
+```
+
+</div>
+</details>
+
+```{r age-data}
+ages <- filter(killings, !is.na(age))
+share_20_44 <- mean(ages$age >= 20 & ages$age < 45)
+med_age <- median(ages$age)
+bins <- ages |> mutate(bin = floor(age / 5) * 5) |> count(bin)
+```
+
+## `r percent(share_20_44, 1)` of victims were aged 20 to 44 {#age}
+
+<p class="chart-dek">Age at death, `r min(killings$Year)`–`r max(killings$Year)`, in five-year bands (`r comma(sum(is.na(killings$age)))` victims of unknown age excluded). Red line: median age, `r med_age`.</p>
+
+```{r age}
+plot_ly(bins, x = ~bin + 2.5, y = ~n, type = "bar", height = 300,
+        marker = list(color = muted),
+        hovertext = ~sprintf("<b>Aged %d to %d</b><br>%s victims", bin, bin + 4, comma(n)), hoverinfo = "text") |>
+  finish() |>
+  layout(bargap = 0.08,
+         xaxis = list(title = list(text = "Age", font = list(size = 12, color = soft)), range = c(0, 100), dtick = 10,
+                      showgrid = FALSE, zeroline = FALSE, fixedrange = TRUE),
+         yaxis = list(title = "", gridcolor = grid_c, zeroline = FALSE, fixedrange = TRUE, separatethousands = TRUE),
+         shapes = list(list(type = "line", x0 = med_age, x1 = med_age, y0 = 0, y1 = max(bins$n) * 1.05,
+                            line = list(color = accent, width = 2))))
+```
+
+<p class="src">`r source_note`</p>
+
+`r percent(mean(killings$gender == "Male"), 0.1)` of victims were men. Without age data for the wider population, the age profile describes victims only and cannot show whether any age group is at higher risk.
+
+## Limitations {#limitations}
+
+- **Disparity is not cause.** Population-based rates show that some groups are killed far more often, but not why. Differences in how often people come into contact with police, and why, are part of the debate, and this data cannot separate them.
+- **The data is compiled from news reports, public records and official databases** by Mapping Police Violence, so some killings may be missing or misclassified.
+- **Race is unknown for about 6% of victims**, and a few have more than one recorded race; both are excluded from the rate comparisons.
+- **Rates by race and by state use 2020 Census population for every year**, so they are averages over 2013–2023 rather than year-by-year. The yearly trend uses the Census Bureau's annual estimates, which come from two releases (Vintage 2019 and Vintage 2024) that are each revised against a different census.
+- **Outcomes are as recorded when the data was collected**: some cases may since have been resolved.
+
+## Appendix: course requirements {#appendix}
+
+This report is my final project for CS544 Foundations of Analytics at Boston University. The course also asked for three statistical exercises that sit outside the main story: the distribution of a numerical variable, a demonstration of the Central Limit Theorem, and a comparison of sampling methods. They are carried out here on the person-level data. Every result above uses the full dataset rather than a sample.
+
+```{r appendix-setup}
+library(sampling)
+set.seed(2867)
+
+ages_all <- killings$age[!is.na(killings$age)]
+mu <- mean(ages_all)
+sigma <- sd(ages_all)
+```
+
+### A1. Age at death: summary and spread
+
+```{r age-summary}
+age_summary <- tibble(
+  Statistic = c("Victims with known age", "Minimum", "First quartile", "Median", "Mean",
+                "Third quartile", "Maximum", "Standard deviation"),
+  Value = c(comma(length(ages_all)), min(ages_all), quantile(ages_all, 0.25), median(ages_all),
+            round(mu, 1), quantile(ages_all, 0.75), max(ages_all), round(sigma, 1))
+)
+knitr::kable(age_summary, align = c("l", "r"))
+```
+
+The mean (`r round(mu, 1)`) sits above the median (`r median(ages_all)`), so the distribution leans to the right: a long tail of older victims pulls the mean up. The age chart above shows the same shape.
+
+```{r age-box, fig.height = 4}
+age_by_race <- killings |>
+  filter(!is.na(age), race %in% groups) |>
+  mutate(race = fct_reorder(race, age, median))
+
+ggplot(age_by_race, aes(age, race)) +
+  geom_boxplot(fill = "#ECEDEF", colour = muted, outlier.colour = muted, outlier.size = 0.6, width = 0.6) +
+  stat_summary(fun = median, geom = "point", colour = accent, size = 2.5) +
+  labs(title = sprintf("%s victims were the oldest, %s the youngest",
+                      levels(age_by_race$race)[length(groups)], levels(age_by_race$race)[1]),
+       subtitle = "Age at death by race, 2013–2023 (red dot: median)",
+       x = "Age", y = NULL, caption = source_note) +
+  scale_x_continuous(limits = c(0, NA)) +
+  theme(panel.grid.major.x = element_line(colour = "#ECEDEF"))
+```
+
+```{r age-race-medians}
+age_medians <- age_by_race |> group_by(race) |> summarise(median = median(age), .groups = "drop")
+```
+
+Median ages range from `r min(age_medians$median)` (`r age_medians$race[which.min(age_medians$median)]`) to `r max(age_medians$median)` (`r age_medians$race[which.max(age_medians$median)]`). As with the age chart above, this describes victims only: without each group's age structure in the population, it says nothing about risk at a given age.
+
+### A2. The Central Limit Theorem
+
+Age at death is not normally distributed. The Central Limit Theorem says that the means of repeated random samples will still be close to normal, centred on the population mean, with a spread of σ/√n that shrinks as the sample size n grows. Here 5,000 samples of 10, 20, 30 and 40 victims are drawn without replacement from the `r comma(length(ages_all))` victims of known age, whose mean age is `r round(mu, 2)` with a standard deviation (σ) of `r round(sigma, 2)`.
+
+```{r clt}
+sizes <- c(10, 20, 30, 40)
+n_samples <- 5000
+
+sample_means <- lapply(sizes, function(n) {
+  tibble(n = n, xbar = replicate(n_samples, mean(sample(ages_all, n, replace = FALSE))))
+}) |> bind_rows()
+
+clt_table <- sample_means |>
+  group_by(n) |>
+  summarise(`Mean of sample means` = round(mean(xbar), 2),
+            `SD of sample means` = round(sd(xbar), 2),
+            .groups = "drop") |>
+  mutate(`Predicted SD (σ/√n)` = round(sigma / sqrt(n), 2)) |>
+  rename(`Sample size` = n) |>
+  mutate(`Sample size` = as.character(`Sample size`))
+
+knitr::kable(clt_table, align = c("l", "r", "r", "r"))
+```
+
+```{r clt-plot, fig.height = 5.5}
+curves <- lapply(sizes, function(n) {
+  x <- seq(mu - 4 * sigma / sqrt(10), mu + 4 * sigma / sqrt(10), length.out = 200)
+  tibble(n = n, x = x, density = dnorm(x, mu, sigma / sqrt(n)))
+}) |> bind_rows()
+
+label_n <- function(n) paste("Sample size", n)
+
+ggplot(sample_means, aes(xbar)) +
+  geom_histogram(aes(y = after_stat(density)), binwidth = 1, boundary = 0, fill = muted, colour = "white") +
+  geom_line(data = curves, aes(x, density), colour = accent, linewidth = 0.8) +
+  facet_wrap(~ n, ncol = 2, labeller = as_labeller(label_n)) +
+  labs(title = "Sample means close in on the population mean as samples grow",
+       subtitle = "Means of 5,000 samples of victims' ages; red line: normal curve the theorem predicts",
+       x = "Mean age of sample", y = NULL, caption = source_note) +
+  theme(axis.text.y = element_blank(), strip.text = element_text(face = "bold", hjust = 0))
+```
+
+At every size the sample means centre on the population mean of `r round(mu, 1)`, and their spread matches σ/√n closely, falling from `r clt_table[[3]][1]` years at n = 10 to `r clt_table[[3]][4]` at n = 40. Doubling the sample size does not halve the spread: it takes four times the sample to do that. Even with only 10 victims per sample the means are close to normal, despite the skew in the ages themselves.
+
+### A3. Sampling methods
+
+Three methods are used to draw 500 victims from the full `r comma(n_total)`, and each sample's results are set against the full data:
+
+- **Simple random sampling without replacement:** every victim has the same chance of selection.
+- **Systematic sampling:** every victim has the same inclusion probability, and one random start picks every k-th record (k ≈ `r round(n_total / 500)`). Records are in the order the source supplies them, so this spreads the sample across the whole list.
+- **Stratified sampling by race:** each recorded race (including unknown) is sampled separately, in proportion to its size.
+
+```{r sampling}
+n_draw <- 500
+N <- nrow(killings)
+
+srs <- killings[srswor(n_draw, N) == 1, ]
+
+pik <- rep(n_draw / N, N)
+sys <- killings[UPsystematic(pik) == 1, ]
+
+# Groups too small to earn a place in 500 (e.g. 7 victims recorded as Native American;Hispanic) are left out.
+strat_sizes <- killings |> count(race) |> mutate(size = round(n_draw * n / N)) |> filter(size > 0)
+ordered <- killings |> filter(race %in% strat_sizes$race) |> arrange(race)
+strat_sizes <- strat_sizes |> arrange(race)
+st <- strata(ordered, stratanames = "race", size = strat_sizes$size, method = "srswor")
+strat <- getdata(ordered, st)
+
+summarise_sample <- function(d, label) {
+  tibble(Data = label,
+         `Victims` = comma(nrow(d)),
+         `Mean age` = round(mean(d$age, na.rm = TRUE), 1),
+         `Unarmed` = percent(mean(d$armed == "Unarmed"), 0.1),
+         `Black` = percent(mean(d$race == "Black"), 0.1),
+         `Hispanic` = percent(mean(d$race == "Hispanic"), 0.1),
+         `White` = percent(mean(d$race == "White"), 0.1),
+         `Charged` = percent(mean(grepl("^Charged", d$charges)), 0.1))
+}
+
+sampling_table <- bind_rows(
+  summarise_sample(killings, "Full data"),
+  summarise_sample(srs, "Simple random"),
+  summarise_sample(sys, "Systematic"),
+  summarise_sample(strat, "Stratified by race"))
+knitr::kable(sampling_table, align = c("l", rep("r", 7)))
+```
+
+```{r sampling-plot, fig.height = 4}
+share_unarmed <- function(d) mean(d$armed == "Unarmed")
+sample_ci <- function(d) {
+  p <- share_unarmed(d); n <- nrow(d)
+  c(p - 1.96 * sqrt(p * (1 - p) / n), p + 1.96 * sqrt(p * (1 - p) / n))
+}
+
+unarmed <- tibble(
+  method = c("Simple random", "Systematic", "Stratified by race"),
+  share = c(share_unarmed(srs), share_unarmed(sys), share_unarmed(strat)),
+  low = c(sample_ci(srs)[1], sample_ci(sys)[1], sample_ci(strat)[1]),
+  high = c(sample_ci(srs)[2], sample_ci(sys)[2], sample_ci(strat)[2])) |>
+  mutate(method = fct_rev(factor(method, levels = method)))
+
+ggplot(unarmed, aes(share, method)) +
+  geom_vline(xintercept = pct_unarmed, colour = accent, linewidth = 0.8) +
+  geom_errorbarh(aes(xmin = low, xmax = high), height = 0.15, colour = muted) +
+  geom_point(size = 3, colour = ink) +
+  annotate("text", x = pct_unarmed, y = 3.45, label = sprintf("Full data: %s", percent(pct_unarmed, 0.1)),
+           hjust = -0.05, colour = accent, size = 3.4) +
+  scale_x_continuous(labels = percent, limits = c(0, 0.25)) +
+  labs(title = "Each sample of 500 lands near the true share of unarmed victims",
+       subtitle = "Share of victims who were unarmed, with 95% intervals for each sample",
+       x = NULL, y = NULL, caption = source_note) +
+  theme(panel.grid.major.x = element_line(colour = "#ECEDEF"))
+```
+
+All three samples of 500 estimate the mean age to within a year of the full data (`r paste(sampling_table$"Mean age"[-1], collapse = ", ")` against `r sampling_table$"Mean age"[1]`), and the unarmed share to within `r round(max(abs(unarmed$share - pct_unarmed)) * 100, 1)` percentage points. `r covered <- sum(unarmed$low <= pct_unarmed & unarmed$high >= pct_unarmed); if (covered == 3) "Each 95% interval contains the true value." else sprintf("%s of the three 95%% intervals contain the true value; the %s sample just misses it, which is what a 95%% interval allows for one time in twenty.", c("None","One","Two")[covered + 1], tolower(as.character(unarmed$method[!(unarmed$low <= pct_unarmed & unarmed$high >= pct_unarmed)])[1]))` Stratified sampling matches the racial make-up almost exactly, because that is fixed by design; the other two methods come close by chance. The charged column is where samples fall short: with only around nine charged cases expected in 500, a sample cannot pin down a figure as rare as `r percent(n_charged / n_total, 0.1)`. That is why the main report uses every record. When the full dataset is available, sampling adds uncertainty without saving any real effort, and rare outcomes are the first to suffer.
+
+
+<details>
+<summary>Reproducibility</summary>
+
+The report reads `data/police_killings.csv`, `data/us_population_by_race_2020.csv` and `data/us_population_by_year.csv`, and knits from a fresh R session. The R code is in `report/police_killings_report.Rmd` in the [GitHub repository](https://github.com/dho-rae/us-police-killings).
+
+```{r session, echo = TRUE, comment = ""}
+sessionInfo()
+```
+
+</details>
+
+<footer>Final project for CS544 Foundations of Analytics, Boston University, June 2024. Data: <a href="https://mappingpoliceviolence.us">Mapping Police Violence</a>; US Census Bureau (2020 Census and annual population estimates).</footer>
+
+</div>

@@ -1,0 +1,10 @@
+.Rhistory
+.RData
+.Rproj.user/
+.DS_Store
+*_files/
+report/*.html
+!report/header.html
+
+# Original 2024 write-up and other local-only files
+Archive/
