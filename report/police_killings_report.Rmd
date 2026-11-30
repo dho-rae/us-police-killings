@@ -239,7 +239,7 @@ cells <- tibble(i = seq_len(sq_total)) |>
                              TRUE ~ "none"))
 ```
 
-```{r waffle, fig.width = 8, fig.height = 8 * ceiling(sq_total / cols) / cols, fig.alt = "A grid of 1,237 squares, each standing for 10 people killed by police. Almost all are grey. In the last row, 16 red squares mark killings where an officer was charged but not convicted, and 7 dark squares mark convictions."}
+```{r waffle, fig.width = 8, fig.height = 8 * ceiling(sq_total / cols) / cols, fig.alt = sprintf("A grid of %s squares, each standing for 10 people killed by police. Almost all are grey. At the end, %d red squares mark killings where an officer was charged but not convicted, and %d dark squares mark convictions.", comma(sq_total), sq_charged - sq_convicted, sq_convicted)}
 ggplot(cells, aes(x, y, fill = outcome)) +
   geom_tile(width = 0.82, height = 0.82) +
   scale_fill_manual(values = c(none = "#D5D8DC", charged = accent, convicted = dark)) +

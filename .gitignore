@@ -8,3 +8,6 @@ report/*.html
 
 # Original 2024 write-up and other local-only files
 Archive/
+
+# Personal notes, kept local
+walkthrough/

@@ -1,0 +1,3 @@
+# Count the R code, not the rendered web page, in the language bar
+docs/** linguist-generated
+*.Rmd linguist-detectable
