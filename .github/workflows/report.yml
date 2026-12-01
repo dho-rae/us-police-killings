@@ -1,0 +1,37 @@
+name: report builds
+on: [push, pull_request]
+
+# Rebuilds the report from the data on a clean machine, then checks the data
+# files and that every figure in the README's key findings matches the result.
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    env:
+      LANG: C.UTF-8
+      LC_ALL: C.UTF-8
+    steps:
+      - uses: actions/checkout@v4
+      - uses: r-lib/actions/setup-pandoc@v2
+      - uses: r-lib/actions/setup-r@v2
+        with:
+          use-public-rspm: true
+      - uses: r-lib/actions/setup-r-dependencies@v2
+        with:
+          packages: |
+            any::rmarkdown
+            any::knitr
+            any::dplyr
+            any::tidyr
+            any::ggplot2
+            any::forcats
+            any::scales
+            any::readr
+            any::plotly
+            any::sampling
+            any::shiny
+      - name: Rebuild the report
+        run: Rscript -e 'rmarkdown::render("report/police_killings_report.Rmd", output_file = "index.html", output_dir = "_build")'
+      - name: Check the Shiny app parses
+        run: Rscript -e 'invisible(parse("app/app.R"))'
+      - name: Check the data and the README figures
+        run: Rscript tests/check_report.R _build/index.html

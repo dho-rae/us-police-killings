@@ -1,5 +1,7 @@
 # Police Killings in the United States, 2013–2023
 
+[![report builds](https://github.com/dho-rae/us-police-killings/actions/workflows/report.yml/badge.svg)](https://github.com/dho-rae/us-police-killings/actions/workflows/report.yml)
+
 **Who is killed by US police, at what rate once population is taken into account, and how rarely it leads to charges.**
 
 **[Read the report](https://dho-rae.github.io/us-police-killings/)**: an interactive web page, no installation needed.
